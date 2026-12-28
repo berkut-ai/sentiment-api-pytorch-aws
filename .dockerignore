@@ -1,0 +1,31 @@
+# Git & CI
+.git/
+.github/
+.gitignore
+
+# Python / Virtualenvs / Caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Tests & Docs
+tests/
+*.md
+!README.md
+
+# Local secrets & env
+.env
+.env.*
+!.env.example
+
+# IaC & artifacts
+.terraform/
+*.tfstate*
+*.log
