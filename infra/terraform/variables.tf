@@ -15,11 +15,6 @@ variable "image_tag" {
   description = "Tag of the image pushed to ECR"
 }
 
-variable "cpu" {
-  type        = string
-  default     = "1024"
-  description = "App Runner vCPU units (1024 = 1 vCPU, 2048 = 2 vCPU)"
-}
 
 variable "memory" {
   type        = string

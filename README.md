@@ -27,6 +27,17 @@ docker run -d --name sentiment-api -p 8000:8000 sentiment-api:local
 cd infra/terraform
 terraform init
 terraform apply -target=aws_ecr_repository.app # creates ECR Repo
+
+export REGION="eu-west-1" # or your region
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+ECR_URL="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/sentiment-api"
+
+aws ecr get-login-password --region "$REGION" \
+  | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+docker tag sentiment-api:local "${ECR_URL}:latest"
+docker push "${ECR_URL}:latest"
+
 terraform apply
 
 terraform destroy # --force to delete non empty ECR Repo
