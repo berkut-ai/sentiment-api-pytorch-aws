@@ -16,100 +16,111 @@ resource "aws_ecr_repository" "app" {
   }
 }
 
-resource "aws_ecr_lifecycle_policy" "app" {
-  repository = aws_ecr_repository.app.name
-
-  policy = jsonencode({
-    rules = [
-      {
-        rulePriority = 1
-        description  = "Keep last 5 images"
-        selection = {
-          tagStatus   = "any"
-          countType   = "imageCountMoreThan"
-          countNumber = 5
-        }
-        action = {
-          type = "expire"
-        }
-      }
-    ]
-  })
+# 2. CloudWatch Logs
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/ecs/${var.project_name}"
+  retention_in_days = 14
 }
 
-# 2. IAM Role для доступа App Runner к ECR
-data "aws_iam_policy_document" "apprunner_assume_role" {
+# 3. IAM Roles for ECS Express Mode
+
+resource "aws_iam_role" "ecs_execution" {
+  name               = "${var.project_name}-ecs-execution"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume_role.json
+}
+
+resource "aws_iam_role_policy_attachment" "ecs_execution_policy" {
+  role       = aws_iam_role.ecs_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+data "aws_iam_policy_document" "ecs_tasks_assume_role" {
   statement {
     effect = "Allow"
     principals {
       type        = "Service"
-      identifiers = ["build.apprunner.amazonaws.com"]
+      identifiers = ["ecs-tasks.amazonaws.com"]
     }
     actions = ["sts:AssumeRole"]
   }
 }
 
-resource "aws_iam_role" "apprunner_ecr_access" {
-  name               = "${var.project_name}-apprunner-ecr"
-  assume_role_policy = data.aws_iam_policy_document.apprunner_assume_role.json
+data "aws_iam_policy_document" "ecs_infra_assume_role" {
+  statement {
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["ecs.amazonaws.com"]
+    }
+    actions = ["sts:AssumeRole"]
+  }
 }
 
-resource "aws_iam_role_policy_attachment" "apprunner_ecr_access" {
-  role       = aws_iam_role.apprunner_ecr_access.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess"
+resource "aws_iam_role" "ecs_infrastructure" {
+  name               = "${var.project_name}-ecs-infra"
+  assume_role_policy = data.aws_iam_policy_document.ecs_infra_assume_role.json
 }
 
-# 3. Auto Scaling конфигурация
-resource "aws_apprunner_auto_scaling_configuration_version" "app" {
-  auto_scaling_configuration_name = "${var.project_name}-autoscaling"
-
-  max_concurrency = 10
-  max_size        = 3
-  min_size        = 1
+resource "aws_iam_role_policy_attachment" "ecs_infrastructure_policy" {
+  role       = aws_iam_role.ecs_infrastructure.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSInfrastructureRoleforExpressGatewayServices"
 }
 
-# 4. App Runner Service
-resource "aws_apprunner_service" "app" {
-  service_name = var.project_name
+resource "aws_iam_role" "ecs_task" {
+  name               = "${var.project_name}-ecs-task"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume_role.json
+}
 
-  source_configuration {
-    auto_deployments_enabled = false
+# 4. ECS Express Gateway Service
+resource "aws_ecs_express_gateway_service" "app" {
+  service_name            = var.project_name
+  execution_role_arn      = aws_iam_role.ecs_execution.arn
+  infrastructure_role_arn = aws_iam_role.ecs_infrastructure.arn
+  task_role_arn           = aws_iam_role.ecs_task.arn
 
-    authentication_configuration {
-      access_role_arn = aws_iam_role.apprunner_ecr_access.arn
+  cpu               = tostring(var.cpu)
+  memory            = tostring(var.memory)
+  cpu_architecture  = "X86_64"
+  health_check_path = "/health"
+
+  primary_container {
+    image          = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
+    container_port = 8000
+
+    aws_logs_configuration {
+      log_group         = aws_cloudwatch_log_group.app.name
+      log_stream_prefix = "ecs"
     }
 
-    image_repository {
-      image_identifier      = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
-      image_repository_type = "ECR"
-
-      image_configuration {
-        port = "8000"
-        runtime_environment_variables = {
-          MODEL_NAME           = var.model_name
-          HF_HOME              = "/opt/hf_cache"
-          HF_HUB_OFFLINE       = "1"
-          TRANSFORMERS_OFFLINE = "1"
-        }
-      }
+    environment {
+      name  = "MODEL_NAME"
+      value = var.model_name
+    }
+    environment {
+      name  = "HF_HOME"
+      value = "/opt/hf_cache"
+    }
+    environment {
+      name  = "HF_HUB_OFFLINE"
+      value = "1"
+    }
+    environment {
+      name  = "TRANSFORMERS_OFFLINE"
+      value = "1"
     }
   }
 
-  health_check_configuration {
-    protocol            = "HTTP"
-    path                = "/health"
-    interval            = 15
-    timeout             = 5
-    healthy_threshold   = 1
-    unhealthy_threshold = 5
+  scaling_target {
+    min_task_count           = 1
+    max_task_count           = 3
+    auto_scaling_metric      = "AVERAGE_CPU"
+    auto_scaling_target_value = 60
   }
 
-  instance_configuration {
-    cpu    = var.cpu
-    memory = var.memory
-  }
+  wait_for_steady_state = true
 
-  auto_scaling_configuration_version_arn = aws_apprunner_auto_scaling_configuration_version.app.arn
-
-  depends_on = [aws_iam_role_policy_attachment.apprunner_ecr_access]
+  depends_on = [
+    aws_iam_role_policy_attachment.ecs_execution_policy,
+    aws_iam_role_policy_attachment.ecs_infrastructure_policy,
+  ]
 }

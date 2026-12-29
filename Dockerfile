@@ -6,15 +6,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
-
+docke
 COPY requirements.txt ./
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip && \
+    grep -vE '^(torch|nvidia|triton|cuda|accelerate)([=<>!~;[:space:]]|$)' requirements.txt > /tmp/req.txt && \
+    pip install --index-url https://download.pytorch.org/whl/cpu torch && \
+    pip install -r /tmp/req.txt
 
 ARG MODEL_NAME=distilbert-base-uncased-finetuned-sst-2-english
 ENV HF_HOME=/opt/hf_cache \
     MODEL_NAME=${MODEL_NAME}
 
-RUN python -c "import os; from transformers import AutoTokenizer, AutoModelForSequenceClassification; m=os.environ['MODEL_NAME']; AutoTokenizer.from_pretrained(m); AutoModelForSequenceClassification.from_pretrained(m)"
+RUN python -c "import os; from transformers import AutoTokenizer, AutoModelForSequenceClassification; m=os.environ['MODEL_NAME']; AutoTokenizer.from_pretrained(m); AutoModelForSequenceClassification.from_pretrained(m)" && \
+    rm -rf /usr/local/lib/python3.12/site-packages/nvidia \
+           /usr/local/lib/python3.12/site-packages/triton \
+           /usr/local/lib/python3.12/site-packages/cuda*
 
 
 FROM python:3.12-slim AS runtime
